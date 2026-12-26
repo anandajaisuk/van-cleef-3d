@@ -46,10 +46,9 @@
     for (let d = 0; d <= REACH; d++) for (const k of d ? [f + d * heading, f - d * heading] : [f]) {
       if (k < 0 || k >= FRAMES || !images[k] || bitmaps.has(k) || pending.has(k) || pending.size > 6) continue;
       pending.add(k);
-      // Scaled to the canvas while decoding, so no more pixels than the screen shows go to the graphics card.
-      const w = canvas.width;
-      createImageBitmap(images[k], w < 1200 ? { resizeWidth: w, resizeHeight: canvas.height, resizeQuality: 'high' } : {}).then(b => {
-        if (w !== canvas.width || Math.abs(k - Math.round(playhead())) > REACH + SPARE) b.close(); else bitmaps.set(k, b);
+      // Decoded at full size: asking for a smaller bitmap here takes four times as long and frames get skipped.
+      createImageBitmap(images[k]).then(b => {
+        if (Math.abs(k - Math.round(playhead())) > REACH + SPARE) b.close(); else bitmaps.set(k, b);
       }).catch(() => { images[k] = null; }).finally(() => pending.delete(k));
     }
   }
@@ -63,6 +62,23 @@
     shown = best;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(bitmaps.get(best), 0, 0, canvas.width, canvas.height);
+    fadeExit(best);
+  }
+  // Around the pearl close-up the gold parts leave and re-enter through the bottom of the picture (frames 145-154, 196-202).
+  // Where the stage is scaled down that edge floats above the bottom of the screen, so there the parts melt away before it.
+  function fadeExit(f) {
+    const ramp = (a, b) => Math.max(0, Math.min(1, (f - a) / (b - a)));
+    const near = Math.max(ramp(138, 144) * ramp(155, 153), ramp(194, 196) * ramp(208, 203));
+    if (!near) return;
+    const bottom = gsap.getProperty(stage, 'scaleY') + gsap.getProperty(stage, 'yPercent') / 80; // in screen heights
+    const k = near * Math.max(0, Math.min(1, (1 - bottom) / .04));
+    if (!k) return;
+    const h = canvas.height, g = ctx.createLinearGradient(0, h * .79, 0, h * .975);
+    for (let i = 0; i <= 8; i++) { const t = i / 8; g.addColorStop(t, `rgba(0,0,0,${k * t * t * (3 - 2 * t)})`); }
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = g;
+    ctx.fillRect(0, h * .79, canvas.width, h);
+    ctx.globalCompositeOperation = 'source-over';
   }
   function resize() {
     S = $('.film__pin').clientHeight;
@@ -70,7 +86,7 @@
     // Frames are 4:5; the top fifth is spare chain above the screen, so the piece can be lowered without a cut end.
     gsap.set(stage, { width: S, height: S * 1.25, xPercent: -50 });
     const px = Math.min(1200, Math.round(S * Math.min(devicePixelRatio, 2)));
-    if (canvas.width !== px) { canvas.width = px; canvas.height = Math.round(px * 1.25); ctx.imageSmoothingQuality = 'high'; shown = -1; bitmaps.forEach(b => b.close()); bitmaps.clear(); }
+    if (canvas.width !== px) { canvas.width = px; canvas.height = Math.round(px * 1.25); ctx.imageSmoothingQuality = 'high'; shown = -1; }
   }
 
   /* ---------- labels that follow the 3D parts ---------- */
@@ -231,7 +247,8 @@
       // Beads return one by one
       frames(190, 250, 58, 18);
       tl.to(stage, { x: () => tall ? 0 : innerWidth * .19, scale: tall ? .74 : 1, yPercent: drop(tall ? .04 : .08), duration: 6, ease: 'sine.inOut' }, 58)
-        .fromTo('#beads', { autoAlpha: 0 }, { autoAlpha: 1, duration: 3 }, 62)
+        // On short phones the back plate is still crossing the words until then.
+        .fromTo('#beads', { autoAlpha: 0 }, { autoAlpha: 1, duration: 3 }, tall ? 64 : 62)
         .to('#beads', { autoAlpha: 0, duration: 2.5 }, 73);
 
       // A full turn between the two halves of 1968
