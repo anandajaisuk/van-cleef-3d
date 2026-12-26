@@ -156,12 +156,23 @@
   });
 
   /* ---------- clover-shaped reveal ---------- */
-  const silk = $('#silk'), mask = { r: 0 };
+  // Scroll sets how far the clover should be open (r). What is drawn (seen) follows at a limited speed,
+  // so even a hard flick of the wheel shows it opening. Closing is quicker, to stay out of the scenes above.
+  const OPEN_MS = 1300, CLOSE_MS = 500;
+  const silk = $('#silk'), mask = { r: 0, seen: 0 };
+  function followMask(dt) {
+    const gap = mask.r - mask.seen;
+    if (!gap) return;
+    const step = calm ? 1 : Math.min(dt, 50) / (gap > 0 ? OPEN_MS : CLOSE_MS);
+    mask.seen += Math.max(-step, Math.min(step, gap));
+    paintMask();
+  }
   function paintMask() {
-    const w = mask.r * Math.max(innerWidth, S) * 4.6;
     const cy = S * stageY();
-    silk.style.visibility = mask.r > 0 ? 'visible' : 'hidden';
-    silkOn = mask.r > 0; playFilms();
+    // Fully open, the clover's square middle just covers the screen, so none of the scroll is spent growing out of sight.
+    const w = mask.seen ** 2 * Math.max(innerWidth / 2, cy, S - cy) * 4.6;
+    silk.style.visibility = mask.seen > 0 ? 'visible' : 'hidden';
+    silkOn = mask.seen > 0; playFilms();
     const size = `${w}px ${w}px`, pos = `${innerWidth / 2 - w / 2}px ${cy - w / 2}px`;
     silk.style.maskSize = silk.style.webkitMaskSize = size;
     silk.style.maskPosition = silk.style.webkitMaskPosition = pos;
@@ -238,10 +249,11 @@
         .fromTo('#yearline', { autoAlpha: 0 }, { autoAlpha: 1, duration: 3 }, 81);
 
       // The clover opens onto silk
-      tl.fromTo(mask, { r: 0 }, { r: 1, duration: 9, ease: 'power2.in', onUpdate: paintMask }, 91)
-        .fromTo('#silk video', { scale: 1.14 }, { scale: 1, duration: 13, ease: 'power1.out' }, 91)
-        .fromTo('#silkText', { autoAlpha: 0 }, { autoAlpha: 1, duration: 3 }, 100)
-        .to({}, { duration: 4 }, 103);
+      tl.fromTo(mask, { r: 0 }, { r: 1, duration: 24 }, 91)
+        .to('#yearline', { autoAlpha: 0, duration: 4 }, 92)
+        .fromTo('#silk video', { scale: 1.14 }, { scale: 1, duration: 28, ease: 'power1.out' }, 91)
+        .fromTo('#silkText', { autoAlpha: 0 }, { autoAlpha: 1, duration: 3 }, 113)
+        .to({}, { duration: 7 }, 116);
 
       return () => { gsap.set([stage, pin, '.bar'], { clearProps: 'transform,backgroundColor,color' }); };
     });
@@ -373,7 +385,7 @@
     measure(); headerColour(); ScrollTrigger.refresh();
   })();
   films.forEach(f => seen.observe(f.el));
-  gsap.ticker.add(() => { draw(); placeLabels(); if (!filmsOpen && view.frame > 130) openFilms(); });
+  gsap.ticker.add((t, dt) => { draw(); placeLabels(); followMask(dt); if (!filmsOpen && view.frame > 130) openFilms(); });
   document.fonts.ready.then(() => { measure(); ScrollTrigger.refresh(); });
   runLoader();
   loadFrame(HERO);

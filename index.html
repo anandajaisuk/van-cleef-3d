@@ -85,7 +85,7 @@ html.is-loading{overflow:hidden}
 .bar__link{font-size:15px;border-bottom:1px solid currentColor;padding-bottom:2px}
 
 /* film */
-.film{height:1000vh}
+.film{height:1135vh}
 .film__pin{position:sticky;top:0;height:100vh;height:100svh;overflow:hidden;background:var(--pearl)}
 .film__pin>*{position:absolute}
 /* The size and position hold before any script runs; main.js then takes over the transform. */
@@ -205,7 +205,7 @@ dt{color:var(--gold-light)}
   history.scrollRestoration = 'manual';
   document.documentElement.className = 'opening is-loading';
   requestAnimationFrame(() => setTimeout(() => {
-    for (const src of ['vendor/gsap.min.js', 'vendor/ScrollTrigger.min.js', 'vendor/lenis.min.js', 'main.js?v=loader'])
+    for (const src of ['vendor/gsap.min.js', 'vendor/ScrollTrigger.min.js', 'vendor/lenis.min.js', 'main.js?v=clover2'])
       document.head.append(Object.assign(document.createElement('script'), { src: 'js/' + src, async: false }));
   }));
 </script>
@@ -323,6 +323,6 @@ dt{color:var(--gold-light)}
 <link rel="preload" as="script" href="js/vendor/gsap.min.js">
 <link rel="preload" as="script" href="js/vendor/ScrollTrigger.min.js">
 <link rel="preload" as="script" href="js/vendor/lenis.min.js">
-<link rel="preload" as="script" href="js/main.js?v=loader">
+<link rel="preload" as="script" href="js/main.js?v=clover2">
 </body>
 </html>
