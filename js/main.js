@@ -32,31 +32,41 @@
 
   /* ---------- sequence player ---------- */
   const stage = $('#stage'), canvas = $('#canvas'), ctx = canvas.getContext('2d');
-  const images = new Array(FRAMES), bitmaps = new Map(), pending = new Set();
-  const view = { frame: calm ? HERO : 0 };
-  let shown = -1, S = 0;
+  const images = new Array(FRAMES), previews = new Array(FRAMES), bitmaps = new Map(), pending = new Set();
+  // Scroll drives view.frame; the opening turn is how far the picture still trails behind it, so scrolling mid-turn never jumps.
+  const view = { frame: HERO }, turn = { left: calm ? 0 : HERO };
+  const playhead = () => Math.max(0, view.frame - turn.left);
+  let shown = -1, shownFull = false, S = 0;
 
   // Decoding every frame up front would need gigabytes, so only a window around the playhead stays decoded.
+  // A frame shows its small preview until the full one has arrived.
   const REACH = 12;
   function decodeAround(f) {
-    for (const k of bitmaps.keys()) if (Math.abs(k - f) > REACH + 6) { bitmaps.get(k).close(); bitmaps.delete(k); }
+    for (const [k, b] of bitmaps) if (Math.abs(k - f) > REACH + 6) { b.bmp.close(); bitmaps.delete(k); }
     for (let d = 0; d <= REACH; d++) for (const k of d ? [f + d, f - d] : [f]) {
-      if (k < 0 || k >= FRAMES || !images[k] || bitmaps.has(k) || pending.has(k) || pending.size > 6) continue;
+      if (k < 0 || k >= FRAMES || pending.has(k) || pending.size > 6) continue;
+      const full = !!images[k], source = images[k] || previews[k], old = bitmaps.get(k);
+      if (!source || old && (old.full || !full)) continue;
       pending.add(k);
-      createImageBitmap(images[k]).then(b => {
-        if (Math.abs(k - Math.round(view.frame)) > REACH + 6) b.close(); else bitmaps.set(k, b);
-      }).catch(() => { images[k] = null; }).finally(() => pending.delete(k));
+      createImageBitmap(source).then(bmp => {
+        if (Math.abs(k - Math.round(playhead())) > REACH + 6) return bmp.close();
+        bitmaps.get(k)?.bmp.close();
+        bitmaps.set(k, { bmp, full });
+      }).catch(() => { (full ? images : previews)[k] = null; }).finally(() => pending.delete(k));
     }
   }
   function draw() {
-    const f = Math.round(view.frame);
+    const f = Math.round(playhead());
     decodeAround(f);
     let best = -1;
     for (const k of bitmaps.keys()) if (best < 0 || Math.abs(k - f) < Math.abs(best - f)) best = k;
-    if (best < 0 || best === shown) return;
-    shown = best;
+    if (best < 0) return;
+    const { bmp, full } = bitmaps.get(best);
+    if (best === shown && full === shownFull) return;
+    shown = best; shownFull = full;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmaps.get(best), 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    $('#first')?.remove();
   }
   function resize() {
     S = $('.film__pin').clientHeight;
@@ -91,7 +101,7 @@
     placeLabels.on = active;
     const W = innerWidth, tall = portrait.matches, inset = edge();
     const box = stage.getBoundingClientRect();
-    const u = Math.max(0, Math.min(9.999, (view.frame - 96) / 4)), i = u | 0, k = u - i;
+    const u = Math.max(0, Math.min(9.999, (playhead() - 96) / 4)), i = u | 0, k = u - i;
     for (const l of labels) {
       // and the chain is pointed at lower down, where its label has room.
       const [a, b] = tall && l.part === 'chain' ? [[.47, .087], [.47, .087]] : [l.path[i], l.path[i + 1]];
@@ -116,30 +126,25 @@
 
   /* ---------- looping films ---------- */
   const films = [...document.querySelectorAll('video')].map(el => ({ el, on: false, name: '' }));
-  const blobs = {};
-  let silkOn = false, ready = false;
-  // Each film is fetched whole before the page opens. Browsers block that when the page is opened as a file,
-  // so there the video element buffers from disk instead.
-  function loadFilm(f) {
-    const name = f.el.dataset[portrait.matches ? 'tall' : 'wide'];
-    if (name === f.name) return Promise.resolve();
-    f.name = name;
-    f.el.poster = `video/${name}.webp`;
-    if (calm) return load(f.el.poster).catch(() => {});
-    const url = `video/${name}.mp4`;
-    const file = blobs[name] || (blobs[name] = location.protocol === 'file:' ? Promise.resolve(url)
-      : fetch(url).then(r => { if (!r.ok) throw r.status; return r.blob(); }).then(b => URL.createObjectURL(b)).catch(() => url));
-    return file.then(s => new Promise(ok => {
-      if (f.name !== name) return ok();
-      f.el.addEventListener('canplaythrough', ok, { once: true });
-      f.el.addEventListener('error', ok, { once: true });
-      setTimeout(ok, 6000); // phones in low-power mode may never report ready; the poster covers that
-      f.el.preload = 'auto'; f.el.src = s; f.el.load();
-    })).then(playFilms);
+  let silkOn = false, filmsOpen = false;
+  const filmName = f => f.el.dataset[portrait.matches ? 'tall' : 'wide'];
+  const setPosters = () => films.forEach(f => { f.el.poster = `video/${filmName(f)}.webp`; });
+  // Films sit far down the page, so they wait until the frames are in or the reader is on the way there.
+  function openFilms() {
+    filmsOpen = true;
+    setPosters();
+    if (calm) return;
+    for (const f of films) {
+      const name = filmName(f);
+      if (name === f.name) continue;
+      f.name = name;
+      f.el.preload = 'auto'; f.el.src = `video/${name}.mp4`;
+    }
+    playFilms();
   }
   // Only the film on screen runs.
   function playFilms() {
-    if (calm || !ready) return;
+    if (calm || !filmsOpen) return;
     for (const f of films) {
       const on = f.on && (!silk.contains(f.el) || silkOn);
       if (on && f.el.paused) f.el.play().catch(() => {}); else if (!on && !f.el.paused) f.el.pause();
@@ -245,109 +250,133 @@
 
   // The name stays in view and turns light over the green details section.
   function headerColour() {
-    // Measured from the page itself: this first runs while the page is still locked to one screen.
-    const paint = () => { $('.bar').classList.toggle('bar--on-green', !document.documentElement.classList.contains('is-loading') && $('#details').getBoundingClientRect().top < 50); };
+    const paint = () => { $('.bar').classList.toggle('bar--on-green', $('#details').getBoundingClientRect().top < 50); };
     ScrollTrigger.create({ trigger: '#details', start: 'top 50px', end: 'max', onUpdate: paint, onRefresh: paint });
   }
 
-  /* ---------- preload everything, then begin ---------- */
-  // Four heart-shaped leaves grow from the centre, one per quarter of the real download.
-  const leaves = [0, 90, 180, 270].map(deg => {
-    const g = $('#loaderLeaves').appendChild(document.createElementNS(NS, 'g'));
-    g.setAttribute('transform', `rotate(${deg})`);
-    g.innerHTML = '<use href="#leaf" class="loader__bed"/><g><use href="#leaf" fill="url(#nacre)"/><use href="#leaf" fill="url(#gleam)"/></g>';
-    return g;
-  });
-  const bloom = { p: 0, apart: 0 };
-  function paintLeaves() {
-    leaves.forEach((g, i) => {
-      const t = Math.max(0, Math.min(1, bloom.p * 4 - i)), s = 1 - (1 - t) ** 3;
-      g.lastChild.setAttribute('transform', `translate(0 ${-bloom.apart * 420}) scale(${s})`);
-      g.firstChild.style.opacity = 1 - Math.min(1, bloom.apart * 4);
-    });
-  }
-  if (calm) $('#nacre animateTransform').remove();
-  paintLeaves();
-  // Follows the download but never faster than a leaf can be seen to grow.
-  let loaded = 0;
-  const grown = new Promise(ok => {
-    const step = (t, dt) => {
-      bloom.p = Math.min(loaded, bloom.p + Math.min(dt, 50) / (calm ? 1 : 2600));
-      paintLeaves();
-      if (bloom.p >= 1) { gsap.ticker.remove(step); ok(); }
-    };
-    gsap.ticker.add(step);
-  });
-
+  /* ---------- load while the page is already open ---------- */
+  // index.html carries frame 0 inline. Then come one full frame to land on, small previews of the whole film
+  // in a single file, and last the full frames, always the nearest to the playhead first.
   const load = (url, tries = 2) => new Promise((ok, no) => {
     const im = new Image();
     im.onload = () => ok(im);
     im.onerror = () => tries > 1 ? load(url, tries - 1).then(ok, no) : no(url);
     im.src = url;
   });
-
-  async function preload() {
-    const page = [...document.querySelectorAll('img')].map(im => () => im.decode().catch(() => {}));
-    const fonts = ['300 20px "Gilda Display"', '300 20px "Noto Serif Thai"', '300 20px Anuphan', '500 20px Anuphan']
-      .map(f => () => document.fonts.load(f, 'กA1').catch(() => {}));
-    const seq = Array.from({ length: FRAMES }, (_, i) => () => load(src(i)).then(im => { images[i] = im; }, () => { images[i] = null; }));
-    const jobs = [...fonts, ...films.map(f => () => loadFilm(f)), ...page, ...seq], total = jobs.length;
-    let done = 0;
-    const tick = () => {
-      loaded = ++done / total;
-      $('#loader').setAttribute('aria-valuenow', Math.round(loaded * 100));
-    };
-    const worker = async () => { while (jobs.length) { await jobs.shift()(); tick(); } };
-    await Promise.all(Array.from({ length: 12 }, worker));
-    if (images.filter(Boolean).length < FRAMES * .5) throw new Error('sequence missing');
-    // Have the opening frames decoded before the curtain lifts.
-    const first = Math.round(view.frame);
-    for (let i = first; i <= first + REACH; i++) if (images[i] && !bitmaps.has(i)) bitmaps.set(i, await createImageBitmap(images[i]));
-    await grown;
+  const asked = new Set();
+  const loadFrame = i => { asked.add(i); return load(src(i)).then(im => { images[i] = im; }, () => {}); };
+  function nextFrame() {
+    const f = Math.round(playhead());
+    let best = -1, cost = Infinity;
+    for (let k = 0; k < FRAMES; k++) {
+      const c = k >= f ? k - f : (f - k) * 3;
+      if (c < cost && !asked.has(k)) { best = k; cost = c; }
+    }
+    return best;
+  }
+  async function loadFrames() {
+    const worker = async () => { for (let i; (i = nextFrame()) >= 0;) await loadFrame(i); };
+    await Promise.all(Array.from({ length: 8 }, worker));
+  }
+  // Frames are usable as they stream in. See tools/build-preview.mjs for the layout.
+  async function loadPreviews() {
+    const r = await fetch('img/seq/preview.bin');
+    if (!r.ok) throw r.status;
+    const data = new Uint8Array(8e6), table = new DataView(data.buffer);
+    const reader = r.body.getReader();
+    let got = 0, n = 0, at = FRAMES * 8;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      data.set(value, got); got += value.length;
+      while (got >= FRAMES * 8 && n < FRAMES) {
+        const end = at + table.getUint32(n * 8 + 4, true);
+        if (end > got) break;
+        previews[table.getUint32(n * 8, true)] = new Blob([data.subarray(at, end)], { type: 'image/webp' });
+        at = end; n++;
+      }
+    }
   }
 
-  let film;
-  function begin() {
-    ready = true; films.forEach(f => seen.observe(f.el));
-    resize(); measure(); film = buildFilm(); headerColour(); draw();
-    gsap.ticker.add(() => { draw(); placeLabels(); });
-
-    const unlock = () => { document.documentElement.classList.remove('is-loading'); if (lenis) { lenis.resize(); lenis.start(); } ScrollTrigger.refresh(); };
-    const loader = $('#loader');
-    if (new URLSearchParams(location.search).has('hold')) return;
+  /* ---------- loader ---------- */
+  // Four heart-shaped leaves grow from the centre, one per quarter. They follow the frames of the opening turn,
+  // the only download the page waits for, and always take at least LOADER_MS so the clover is seen to bloom.
+  const LOADER_MS = 1000, GIVE_UP_MS = 8000;
+  const loader = $('#loader'), leaves = [...$('#loaderLeaves').children], bloom = { p: 0, apart: 0 };
+  function paintLeaves() {
+    leaves.forEach((g, i) => {
+      const t = Math.max(0, Math.min(1, bloom.p * 4 - i)), s = 1 - (1 - t) ** 3;
+      g.lastElementChild.setAttribute('transform', `translate(0 ${-bloom.apart * 420}) scale(${s})`);
+      g.firstElementChild.style.opacity = 1 - Math.min(1, bloom.apart * 4);
+    });
+  }
+  function openingFrames() {
+    let n = 0;
+    for (let i = 0; i <= HERO; i++) if (previews[i] || images[i]) n++;
+    return n / (HERO + 1);
+  }
+  function runLoader() {
+    if (calm) $('#nacre animateTransform').remove();
+    const began = performance.now();
+    let last = began;
+    const grow = () => {
+      const now = performance.now();
+      const ready = now - began > GIVE_UP_MS ? 1 : openingFrames();
+      bloom.p = Math.min(ready, bloom.p + (now - last) / LOADER_MS);
+      last = now;
+      paintLeaves();
+      loader.setAttribute('aria-valuenow', Math.round(bloom.p * 100));
+      if (bloom.p < 1) return;
+      gsap.ticker.remove(grow);
+      openPage();
+    };
+    gsap.ticker.add(grow);
+  }
+  function openPage() {
+    const unlock = () => { document.documentElement.classList.remove('is-loading'); if (lenis) { lenis.resize(); lenis.start(); } };
     if (calm) { loader.remove(); unlock(); return; }
-    gsap.set('.flank--hero span,.hero__line,.hero__hint,.bar', { autoAlpha: 0 });
-    gsap.timeline({ onComplete: unlock })
+    gsap.timeline()
       .to('.loader__text', { opacity: 0, duration: .3 })
       // The leaves part, as the pendant is about to, and the green gives way to blush.
       .to(bloom, { apart: 1, duration: 1.1, ease: 'power2.in', onUpdate: paintLeaves }, .2)
       .to(loader, { backgroundColor: '#f1e4de', duration: .8, ease: 'none' }, .45)
       .to('.loader__clover', { opacity: 0, duration: .45, ease: 'none' }, .85)
+      .call(unlock, null, 1.15)
       .to(loader, { autoAlpha: 0, duration: .5, onComplete: () => loader.remove() }, 1.15)
-      .to(view, { frame: HERO, duration: 2.6, ease: 'none' }, .8)
-      .fromTo('.flank--hero span:first-child', { xPercent: 14 }, { xPercent: 0, autoAlpha: 1, duration: 1.5, ease: 'power3.out' }, 1.9)
-      .fromTo('.flank--hero span:last-child', { xPercent: -14 }, { xPercent: 0, autoAlpha: 1, duration: 1.5, ease: 'power3.out' }, 1.9)
-      .to('.hero__line,.hero__hint,.bar', { autoAlpha: 1, duration: 1 }, 2.6);
+      .to(turn, { left: 0, duration: 2.6, ease: 'none' }, .8);
   }
 
-  history.scrollRestoration = 'manual';
-  scrollTo(0, 0);
-  resize();
-  silk.style.visibility = 'hidden';
   let width = innerWidth, height = innerHeight;
   addEventListener('resize', () => {
     // Mobile address bars change the height constantly; svh keeps the layout still, so ignore those.
     if (innerWidth === width && Math.abs(innerHeight - height) < 120) return;
     width = innerWidth; height = innerHeight;
     resize(); measure();
-    if (film) { film.revert(); film = buildFilm(); films.forEach(loadFilm); }
+    film.revert(); film = buildFilm();
+    if (filmsOpen) openFilms();
     ScrollTrigger.refresh();
   });
   $('#replay').addEventListener('click', () => {
     jump(0, { immediate: true });
-    if (!calm) gsap.fromTo(view, { frame: 0 }, { frame: HERO, duration: 2.6, ease: 'none', delay: 1 });
+    if (!calm) gsap.fromTo(turn, { left: HERO }, { left: 0, duration: 2.6, ease: 'none', delay: 1 });
   });
-  preload().then(begin, () => {
-    $('#loaderText').textContent = 'โหลดภาพไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดหน้านี้ใหม่อีกครั้ง';
-  });
+
+  resize();
+  let film = buildFilm();
+  // Scrolling works from here. The sections index.html held back are laid out one per frame, so none of them blocks it.
+  (async () => {
+    for (const el of document.querySelectorAll('.callouts,.scene,.yearline,.flank--year,.silk,.parts,.details')) {
+      await new Promise(ok => requestAnimationFrame(() => setTimeout(ok)));
+      el.classList.add('laid');
+    }
+    document.documentElement.classList.remove('opening');
+    measure(); headerColour(); ScrollTrigger.refresh();
+  })();
+  films.forEach(f => seen.observe(f.el));
+  gsap.ticker.add(() => { draw(); placeLabels(); if (!filmsOpen && view.frame > 130) openFilms(); });
+  document.fonts.ready.then(() => { measure(); ScrollTrigger.refresh(); });
+  runLoader();
+  loadFrame(HERO);
+  // Opened straight from disk, the preview file cannot be fetched; the full frames are quick enough there.
+  loadPreviews().catch(() => {}).then(() => { if (!filmsOpen) setPosters(); return loadFrames(); }).then(() => { if (!filmsOpen) openFilms(); });
 })();
