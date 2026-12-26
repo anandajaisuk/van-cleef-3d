@@ -11,7 +11,8 @@ An unofficial concept piece. It is not affiliated with or endorsed by Van Cleef 
 - 310 frames rendered in Blender (Cycles), drawn to a canvas and driven by scroll
 - Two seamless loop films: a clover-shaped orbit of beads, and malachite water with clover ripples
 - GSAP, ScrollTrigger and Lenis, with plain CSS and no build step
-- Opens after a loader of at least one second (`LOADER_MS` in `js/main.js`) that waits only for the opening turn; the other frames follow, nearest to the playhead first, always at full size
+- Opens after a loader of at least one second (`LOADER_MS` in `js/main.js`) that waits only for the frames a quick scroll needs; the rest stream in behind, always at full size
+- The page reads the frames from one file. After rendering new ones, run `node tools/pack-frames.mjs`
 - Reduced-motion settings are respected
 
 Open `index.html` to run it locally.

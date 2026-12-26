@@ -46,8 +46,10 @@
     for (let d = 0; d <= REACH; d++) for (const k of d ? [f + d * heading, f - d * heading] : [f]) {
       if (k < 0 || k >= FRAMES || !images[k] || bitmaps.has(k) || pending.has(k) || pending.size > 6) continue;
       pending.add(k);
-      createImageBitmap(images[k]).then(b => {
-        if (Math.abs(k - Math.round(playhead())) > REACH + SPARE) b.close(); else bitmaps.set(k, b);
+      // Scaled to the canvas while decoding, so no more pixels than the screen shows go to the graphics card.
+      const w = canvas.width;
+      createImageBitmap(images[k], w < 1200 ? { resizeWidth: w, resizeHeight: canvas.height, resizeQuality: 'high' } : {}).then(b => {
+        if (w !== canvas.width || Math.abs(k - Math.round(playhead())) > REACH + SPARE) b.close(); else bitmaps.set(k, b);
       }).catch(() => { images[k] = null; }).finally(() => pending.delete(k));
     }
   }
@@ -68,7 +70,7 @@
     // Frames are 4:5; the top fifth is spare chain above the screen, so the piece can be lowered without a cut end.
     gsap.set(stage, { width: S, height: S * 1.25, xPercent: -50 });
     const px = Math.min(1200, Math.round(S * Math.min(devicePixelRatio, 2)));
-    if (canvas.width !== px) { canvas.width = px; canvas.height = Math.round(px * 1.25); ctx.imageSmoothingQuality = 'high'; shown = -1; }
+    if (canvas.width !== px) { canvas.width = px; canvas.height = Math.round(px * 1.25); ctx.imageSmoothingQuality = 'high'; shown = -1; bitmaps.forEach(b => b.close()); bitmaps.clear(); }
   }
 
   /* ---------- labels that follow the 3D parts ---------- */
@@ -261,40 +263,48 @@
   }
 
   /* ---------- load while the page is already open ---------- */
-  // The loader waits for the opening turn. The rest follows while the page is in use: the frames next to the
-  // playhead, and a sparse set across the whole film so that there is a sharp frame near any point.
-  const loadImage = url => new Promise((ok, no) => {
-    const im = new Image();
-    im.onload = () => ok(im);
-    im.onerror = () => no(url);
-    im.src = url;
-  });
-  // Blobs decode off the main thread; an <img> would block it for a whole frame. Opened from disk, fetch is not allowed.
-  const load = (url, tries = 2) => (location.protocol === 'file:' ? loadImage(url)
-    : fetch(url).then(r => { if (!r.ok) throw r.status; return r.blob(); }))
-    .catch(e => { if (tries > 1) return load(url, tries - 1); throw e; });
-  const asked = new Set();
-  const loadFrame = i => { asked.add(i); return load(src(i)).then(im => { images[i] = im; }, () => {}); };
-  function nextFrame() {
-    const f = Math.round(playhead());
-    let best = -1, cost = Infinity;
-    for (let k = 0; k < FRAMES; k++) {
-      if (asked.has(k)) continue;
-      const far = k >= f ? k - f : (f - k) * 2;
-      const c = k <= HERO ? k - FRAMES : far * (k % 8 === 0 ? .04 : k % 4 === 0 ? .2 : k % 2 === 0 ? .5 : 1);
-      if (c < cost) { best = k; cost = c; }
+  // All frames come in one streamed file: the opening turn first, then the whole film from coarse to fine, so there
+  // is soon a sharp frame near any point. As 310 separate requests they arrived many times slower and made scrolling stutter.
+  // index.html starts the download. Blobs decode off the main thread; an <img> would block it for a whole frame.
+  async function loadPack() {
+    const r = await window.framesRequest;
+    if (!r?.ok) throw r?.status;
+    const reader = r.body.getReader(), head = new Uint8Array(FRAMES * 8), table = new DataView(head.buffer);
+    let got = 0, n = 0, part = [], size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      let at = 0;
+      if (got < head.length) { at = Math.min(head.length - got, value.length); head.set(value.subarray(0, at), got); got += at; }
+      while (at < value.length && n < FRAMES) {
+        const take = Math.min(table.getUint32(n * 8 + 4, true) - size, value.length - at);
+        part.push(value.subarray(at, at + take)); size += take; at += take;
+        if (size < table.getUint32(n * 8 + 4, true)) break;
+        images[table.getUint32(n * 8, true)] = new Blob(part, { type: 'image/webp' });
+        part = []; size = 0; n++;
+      }
     }
-    return best;
   }
-  async function loadFrames() {
-    const worker = async () => { for (let i; (i = nextFrame()) >= 0;) await loadFrame(i); };
-    await Promise.all(Array.from({ length: 12 }, worker));
+  // Opened from disk, or if the stream breaks off, the missing frames load one by one.
+  async function loadSingly() {
+    const left = Array.from({ length: FRAMES }, (_, i) => i).filter(i => !images[i]);
+    const worker = async () => {
+      for (let i; (i = left.shift()) !== undefined;) await new Promise(ok => {
+        const im = new Image();
+        im.onload = () => { images[i] = im; ok(); };
+        im.onerror = ok;
+        im.src = src(i);
+      });
+    };
+    await Promise.all(Array.from({ length: 8 }, worker));
   }
+  const loadFrames = () => loadPack().catch(() => {}).then(loadSingly);
 
   /* ---------- loader ---------- */
-  // Four heart-shaped leaves grow from the centre, one per quarter. They follow the frames of the opening turn,
-  // the only download the page waits for, and always take at least LOADER_MS so the clover is seen to bloom.
-  const LOADER_MS = 1000, GIVE_UP_MS = 8000;
+  // Four heart-shaped leaves grow from the centre, one per quarter, taking at least LOADER_MS so the clover is seen to bloom.
+  // They wait for the opening turn and every fourth frame of the film, enough for a quick scroll to look continuous.
+  // After PATIENCE_MS the opening turn alone will do, and after GIVE_UP_MS whatever has arrived.
+  const LOADER_MS = 1000, PATIENCE_MS = 4000, GIVE_UP_MS = 8000;
   const loader = $('#loader'), leaves = [...$('#loaderLeaves').children], bloom = { p: 0, apart: 0 };
   function paintLeaves() {
     leaves.forEach((g, i) => {
@@ -303,18 +313,19 @@
       g.firstElementChild.style.opacity = 1 - Math.min(1, bloom.apart * 4);
     });
   }
-  function openingFrames() {
-    let n = 0;
-    for (let i = 0; i <= HERO; i++) if (images[i]) n++;
-    return n / (HERO + 1);
+  const share = list => list.filter(i => images[i]).length / list.length;
+  const OPENING = Array.from({ length: HERO + 1 }, (_, i) => i);
+  const SPARSE = Array.from({ length: Math.ceil(FRAMES / 4) }, (_, i) => i * 4);
+  function readiness() {
+    const age = performance.now(), opening = share(OPENING);
+    return age > GIVE_UP_MS || age > PATIENCE_MS && opening === 1 ? 1 : (opening + share(SPARSE)) / 2;
   }
   function runLoader() {
     if (calm) $('#nacre animateTransform').remove();
-    const began = performance.now();
-    let last = began;
+    let last = performance.now();
     const grow = () => {
       const now = performance.now();
-      const ready = now - began > GIVE_UP_MS ? 1 : openingFrames();
+      const ready = readiness();
       bloom.p = Math.min(ready, bloom.p + (now - last) / LOADER_MS);
       last = now;
       paintLeaves();

@@ -205,7 +205,8 @@ dt{color:var(--gold-light)}
   history.scrollRestoration = 'manual';
   document.documentElement.className = 'opening is-loading';
   requestAnimationFrame(() => setTimeout(() => {
-    for (const src of ['vendor/gsap.min.js', 'vendor/ScrollTrigger.min.js', 'vendor/lenis.min.js', 'main.js?v=sharp'])
+    window.framesRequest = fetch('img/seq/frames.bin').catch(() => null);
+    for (const src of ['vendor/gsap.min.js', 'vendor/ScrollTrigger.min.js', 'vendor/lenis.min.js', 'main.js?v=pack'])
       document.head.append(Object.assign(document.createElement('script'), { src: 'js/' + src, async: false }));
   }));
 </script>
@@ -323,6 +324,6 @@ dt{color:var(--gold-light)}
 <link rel="preload" as="script" href="js/vendor/gsap.min.js">
 <link rel="preload" as="script" href="js/vendor/ScrollTrigger.min.js">
 <link rel="preload" as="script" href="js/vendor/lenis.min.js">
-<link rel="preload" as="script" href="js/main.js?v=sharp">
+<link rel="preload" as="script" href="js/main.js?v=pack">
 </body>
 </html>
