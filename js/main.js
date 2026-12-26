@@ -7,8 +7,7 @@
   const FRAMES = 310, HERO = 35;
   const portrait = matchMedia('(max-aspect-ratio:1/1)');
   const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
-  const small = Math.min(innerWidth, innerHeight) * Math.min(devicePixelRatio, 2) < 900 || portrait.matches && innerWidth < 700;
-  const src = i => `img/seq/${small ? 720 : 1200}/${String(i).padStart(4, '0')}.webp`;
+  const src = i => `img/seq/1200/${String(i).padStart(4, '0')}.webp`;
 
   /* ---------- smooth scrolling ---------- */
   // Lenis eases the wheel; touch keeps its native feel. One ticker drives Lenis, GSAP and the canvas.
@@ -32,49 +31,44 @@
 
   /* ---------- sequence player ---------- */
   const stage = $('#stage'), canvas = $('#canvas'), ctx = canvas.getContext('2d');
-  const images = new Array(FRAMES), previews = new Array(FRAMES), bitmaps = new Map(), pending = new Set();
+  const images = new Array(FRAMES), bitmaps = new Map(), pending = new Set();
   // Scroll drives view.frame; the opening turn is how far the picture still trails behind it, so scrolling mid-turn never jumps.
   const view = { frame: HERO }, turn = { left: calm ? 0 : HERO };
   const playhead = () => Math.max(0, view.frame - turn.left);
-  let shown = -1, shownFull = false, S = 0;
+  let shown = -1, heading = 1, lastPlayhead = 0, S = 0;
 
   // Decoding every frame up front would need gigabytes, so only a window around the playhead stays decoded.
-  // A frame shows its small preview until the full one has arrived.
-  const REACH = 12;
+  // Phones have less memory, so theirs is narrower.
+  const REACH = matchMedia('(pointer:coarse)').matches ? 6 : 12, SPARE = REACH / 2;
   function decodeAround(f) {
-    for (const [k, b] of bitmaps) if (Math.abs(k - f) > REACH + 6) { b.bmp.close(); bitmaps.delete(k); }
-    for (let d = 0; d <= REACH; d++) for (const k of d ? [f + d, f - d] : [f]) {
-      if (k < 0 || k >= FRAMES || pending.has(k) || pending.size > 6) continue;
-      const full = !!images[k], source = images[k] || previews[k], old = bitmaps.get(k);
-      if (!source || old && (old.full || !full)) continue;
+    if (f !== lastPlayhead) { heading = Math.sign(f - lastPlayhead); lastPlayhead = f; }
+    for (const [k, b] of bitmaps) if (Math.abs(k - f) > REACH + SPARE) { b.close(); bitmaps.delete(k); }
+    for (let d = 0; d <= REACH; d++) for (const k of d ? [f + d * heading, f - d * heading] : [f]) {
+      if (k < 0 || k >= FRAMES || !images[k] || bitmaps.has(k) || pending.has(k) || pending.size > 6) continue;
       pending.add(k);
-      createImageBitmap(source).then(bmp => {
-        if (Math.abs(k - Math.round(playhead())) > REACH + 6) return bmp.close();
-        bitmaps.get(k)?.bmp.close();
-        bitmaps.set(k, { bmp, full });
-      }).catch(() => { (full ? images : previews)[k] = null; }).finally(() => pending.delete(k));
+      createImageBitmap(images[k]).then(b => {
+        if (Math.abs(k - Math.round(playhead())) > REACH + SPARE) b.close(); else bitmaps.set(k, b);
+      }).catch(() => { images[k] = null; }).finally(() => pending.delete(k));
     }
   }
+  // While a frame is still on its way the nearest one stands in, always at full sharpness.
   function draw() {
     const f = Math.round(playhead());
     decodeAround(f);
     let best = -1;
     for (const k of bitmaps.keys()) if (best < 0 || Math.abs(k - f) < Math.abs(best - f)) best = k;
-    if (best < 0) return;
-    const { bmp, full } = bitmaps.get(best);
-    if (best === shown && full === shownFull) return;
-    shown = best; shownFull = full;
+    if (best < 0 || best === shown) return;
+    shown = best;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    $('#first')?.remove();
+    ctx.drawImage(bitmaps.get(best), 0, 0, canvas.width, canvas.height);
   }
   function resize() {
     S = $('.film__pin').clientHeight;
     document.documentElement.style.setProperty('--s', S + 'px');
     // Frames are 4:5; the top fifth is spare chain above the screen, so the piece can be lowered without a cut end.
     gsap.set(stage, { width: S, height: S * 1.25, xPercent: -50 });
-    const px = Math.min(small ? 720 : 1200, Math.round(S * Math.min(devicePixelRatio, 2)));
-    if (canvas.width !== px) { canvas.width = px; canvas.height = Math.round(px * 1.25); shown = -1; }
+    const px = Math.min(1200, Math.round(S * Math.min(devicePixelRatio, 2)));
+    if (canvas.width !== px) { canvas.width = px; canvas.height = Math.round(px * 1.25); ctx.imageSmoothingQuality = 'high'; shown = -1; }
   }
 
   /* ---------- labels that follow the 3D parts ---------- */
@@ -267,47 +261,34 @@
   }
 
   /* ---------- load while the page is already open ---------- */
-  // index.html carries frame 0 inline. Then come one full frame to land on, small previews of the whole film
-  // in a single file, and last the full frames, always the nearest to the playhead first.
-  const load = (url, tries = 2) => new Promise((ok, no) => {
+  // The loader waits for the opening turn. The rest follows while the page is in use: the frames next to the
+  // playhead, and a sparse set across the whole film so that there is a sharp frame near any point.
+  const loadImage = url => new Promise((ok, no) => {
     const im = new Image();
     im.onload = () => ok(im);
-    im.onerror = () => tries > 1 ? load(url, tries - 1).then(ok, no) : no(url);
+    im.onerror = () => no(url);
     im.src = url;
   });
+  // Blobs decode off the main thread; an <img> would block it for a whole frame. Opened from disk, fetch is not allowed.
+  const load = (url, tries = 2) => (location.protocol === 'file:' ? loadImage(url)
+    : fetch(url).then(r => { if (!r.ok) throw r.status; return r.blob(); }))
+    .catch(e => { if (tries > 1) return load(url, tries - 1); throw e; });
   const asked = new Set();
   const loadFrame = i => { asked.add(i); return load(src(i)).then(im => { images[i] = im; }, () => {}); };
   function nextFrame() {
     const f = Math.round(playhead());
     let best = -1, cost = Infinity;
     for (let k = 0; k < FRAMES; k++) {
-      const c = k >= f ? k - f : (f - k) * 3;
-      if (c < cost && !asked.has(k)) { best = k; cost = c; }
+      if (asked.has(k)) continue;
+      const far = k >= f ? k - f : (f - k) * 2;
+      const c = k <= HERO ? k - FRAMES : far * (k % 8 === 0 ? .04 : k % 4 === 0 ? .2 : k % 2 === 0 ? .5 : 1);
+      if (c < cost) { best = k; cost = c; }
     }
     return best;
   }
   async function loadFrames() {
     const worker = async () => { for (let i; (i = nextFrame()) >= 0;) await loadFrame(i); };
-    await Promise.all(Array.from({ length: 8 }, worker));
-  }
-  // Frames are usable as they stream in. See tools/build-preview.mjs for the layout.
-  async function loadPreviews() {
-    const r = await fetch('img/seq/preview.bin');
-    if (!r.ok) throw r.status;
-    const data = new Uint8Array(8e6), table = new DataView(data.buffer);
-    const reader = r.body.getReader();
-    let got = 0, n = 0, at = FRAMES * 8;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return;
-      data.set(value, got); got += value.length;
-      while (got >= FRAMES * 8 && n < FRAMES) {
-        const end = at + table.getUint32(n * 8 + 4, true);
-        if (end > got) break;
-        previews[table.getUint32(n * 8, true)] = new Blob([data.subarray(at, end)], { type: 'image/webp' });
-        at = end; n++;
-      }
-    }
+    await Promise.all(Array.from({ length: 12 }, worker));
   }
 
   /* ---------- loader ---------- */
@@ -324,7 +305,7 @@
   }
   function openingFrames() {
     let n = 0;
-    for (let i = 0; i <= HERO; i++) if (previews[i] || images[i]) n++;
+    for (let i = 0; i <= HERO; i++) if (images[i]) n++;
     return n / (HERO + 1);
   }
   function runLoader() {
@@ -385,10 +366,8 @@
     measure(); headerColour(); ScrollTrigger.refresh();
   })();
   films.forEach(f => seen.observe(f.el));
-  gsap.ticker.add((t, dt) => { draw(); placeLabels(); followMask(dt); if (!filmsOpen && view.frame > 130) openFilms(); });
+  gsap.ticker.add((t, dt) => { draw(); placeLabels(); followMask(dt); if (!filmsOpen && view.frame > 215) openFilms(); });
   document.fonts.ready.then(() => { measure(); ScrollTrigger.refresh(); });
   runLoader();
-  loadFrame(HERO);
-  // Opened straight from disk, the preview file cannot be fetched; the full frames are quick enough there.
-  loadPreviews().catch(() => {}).then(() => { if (!filmsOpen) setPosters(); return loadFrames(); }).then(() => { if (!filmsOpen) openFilms(); });
+  loadFrames().then(() => { if (!filmsOpen) openFilms(); });
 })();
